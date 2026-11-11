@@ -53,7 +53,7 @@ export async function mountController(file, initialProps = {}, apiOverrides = {}
     setStoredAuth(next) { auth = { ...auth, ...next }; window.dispatchEvent({ type: 'auth-change' }); },
     clearStoredAuth() { auth = { token: '', user: null }; window.dispatchEvent({ type: 'auth-change' }); },
     isDevLoginEnabled: true, devLogin: async () => ({ token: 'dev', userId: 2 }),
-    openLineLoginPopup: () => {}, updateCurrentUserProfile: async () => {},
+    startLineLogin: () => {}, updateCurrentUserProfile: async () => {},
     fetchMyHostedCampaigns: async () => [], fetchMyJoinedCampaigns: async () => [],
     fetchPurchaseChatRooms: async () => [], fetchPurchaseChatUnreadCount: async () => ({ unreadCount: 0 }),
     fetchMyParticipation: async () => ({ chatAccess: 'FULL' }), fetchCampaignChatMessages: async () => [],

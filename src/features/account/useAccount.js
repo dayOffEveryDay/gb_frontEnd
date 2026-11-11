@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { getStoredToken, getStoredUser, AUTH_EXPIRED_MESSAGE, AUTH_STORAGE_EVENT, getFrontendBaseUrl, LINE_LOGIN_SUCCESS_MESSAGE, setStoredAuth, openLineLoginPopup, isDevLoginEnabled, devLogin, clearStoredAuth, updateCurrentUserProfile } from '../../api';
+import { getStoredToken, getStoredUser, AUTH_EXPIRED_MESSAGE, AUTH_STORAGE_EVENT, getFrontendBaseUrl, LINE_LOGIN_SUCCESS_MESSAGE, setStoredAuth, startLineLogin, isDevLoginEnabled, devLogin, clearStoredAuth, updateCurrentUserProfile } from '../../api';
 import { normalizeUser } from '../../homeUtils';
 import { areUsersEquivalent } from '../../homeHelpers';
 import { hasCompletedOnboarding } from '../../onboardingUtils';
@@ -110,7 +110,7 @@ export default function useAccount({
     setAuthLoading(true);
 
     try {
-      openLineLoginPopup();
+      startLineLogin();
     } catch (error) {
       setAuthError(error.message);
       setAuthLoading(false);

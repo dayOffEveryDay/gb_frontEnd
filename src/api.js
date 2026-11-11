@@ -43,6 +43,11 @@ const TOKEN_KEY = 'jwt_token';
 const REFRESH_TOKEN_KEY = 'refresh_token';
 const USER_KEY = 'current_user';
 const LINE_STATE_KEY = 'line_login_state';
+const LINE_RETURN_TO_KEY = 'line_login_return_to';
+const LINE_ATTEMPT_PREFIX = 'line_login_attempt:';
+const LINE_ATTEMPT_TTL_MS = 10 * 60 * 1000;
+const LINE_LOGIN_TAB_KEY = 'line_login_origin_tab';
+const LINE_LOGIN_TAB_CHANNEL = 'gb-line-login-tab';
 const LINE_LOGIN_SUCCESS_MESSAGE = 'line-login-success';
 export const AUTH_STORAGE_EVENT = 'gb-auth-change';
 export const AUTH_EXPIRED_MESSAGE = '登入已到期，請重新登入。';
@@ -95,10 +100,11 @@ function isAuthFailureStatus(status) {
   return status === 401 || status === 403;
 }
 
-async function executeRequest(path, { method = 'GET', body, token, headers = {}, query, auth = true } = {}) {
+async function executeRequest(path, { method = 'GET', body, token, headers = {}, query, auth = true, signal } = {}) {
   const resolvedToken = auth ? token || getStoredToken() : '';
   const response = await fetch(buildUrl(path, query), {
     method,
+    signal,
     headers: buildRequestHeaders({ body, headers, token: resolvedToken }),
     body:
       body === undefined ? undefined : body instanceof FormData ? body : JSON.stringify(body),
@@ -260,14 +266,40 @@ export function getStoredUser() {
   }
 }
 
-// 產生 LINE OAuth 授權網址，並先保存 state 供 callback 驗證。
-export function createLineLoginUrl() {
+function readLineLoginAttempt(key) {
+  const raw = localStorage.getItem(key);
+  if (raw === null) return null;
+
+  try {
+    const attempt = JSON.parse(raw);
+    if (Number.isFinite(attempt?.expiresAt) && attempt.expiresAt > Date.now()) {
+      return attempt;
+    }
+  } catch {
+    // 清除無法解析的舊資料。
+  }
+
+  localStorage.removeItem(key);
+  return null;
+}
+
+// 使用同源分頁共用的儲存空間，讓 LINE App 回到新分頁時仍可驗證 state。
+export function createLineLoginUrl({ returnTo = null, returnToOriginalTab = false } = {}) {
   if (!LINE_CLIENT_ID) {
     throw new Error('缺少 LINE Channel ID，無法啟動 LINE 登入。');
   }
 
   const state = crypto.randomUUID();
-  sessionStorage.setItem(LINE_STATE_KEY, state);
+  for (let index = localStorage.length - 1; index >= 0; index--) {
+    const key = localStorage.key(index);
+    if (key?.startsWith(LINE_ATTEMPT_PREFIX)) readLineLoginAttempt(key);
+  }
+  localStorage.setItem(LINE_ATTEMPT_PREFIX + state, JSON.stringify({
+    expiresAt: Date.now() + LINE_ATTEMPT_TTL_MS,
+    returnTo,
+    returnToOriginalTab,
+  }));
+  if (returnToOriginalTab) sessionStorage.setItem(LINE_LOGIN_TAB_KEY, state);
 
   const url = new URL('https://access.line.me/oauth2/v2.1/authorize');
   url.searchParams.set('response_type', 'code');
@@ -279,11 +311,39 @@ export function createLineLoginUrl() {
   return url.toString();
 }
 
-// 使用 popup 開啟 LINE OAuth，避免主頁直接跳走。
-export function openLineLoginPopup() {
+export function getLineLoginReturnTo(path) {
+  if (!path?.startsWith('/') || path.startsWith('//')) return '/';
+
+  const origin = getFrontendBaseUrl();
+  try {
+    const url = new URL(path, origin);
+    if (url.origin === origin && !url.pathname.startsWith('//')) {
+      return `${url.pathname}${url.search}${url.hash}`;
+    }
+  } catch {
+    return '/';
+  }
+
+  return '/';
+}
+
+export function isLineInAppBrowser() {
+  return /\bLine\//i.test(navigator.userAgent);
+}
+
+export function startLineLogin(returnTo = window.location.pathname + window.location.search + window.location.hash) {
+  const inLineBrowser = isLineInAppBrowser();
+  if (inLineBrowser || navigator.userAgentData?.mobile || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)) {
+    window.location.assign(createLineLoginUrl({
+      returnTo: getLineLoginReturnTo(returnTo),
+      returnToOriginalTab: !inLineBrowser && typeof BroadcastChannel === 'function',
+    }));
+    return;
+  }
+
   const popup = window.open(
     createLineLoginUrl(),
-    'line-login-popup',
+    '_blank',
     'popup=yes,width=480,height=720,left=100,top=80'
   );
 
@@ -295,15 +355,59 @@ export function openLineLoginPopup() {
   return popup;
 }
 
-// 從 callback URL 取回 code 與 state，並轉成後端交換 token 所需資料。
-// 這裡只解析，不會立刻清掉 URL，避免 code 還沒送到後端就消失。
-export function consumeLineLoginParams() {
+export function listenForLineLoginReturn() {
+  if (typeof BroadcastChannel !== 'function') return;
+
+  const channel = new BroadcastChannel(LINE_LOGIN_TAB_CHANNEL);
+  channel.onmessage = ({ data }) => {
+    if (
+      data?.type !== 'return' ||
+      !data.state ||
+      sessionStorage.getItem(LINE_LOGIN_TAB_KEY) !== data.state ||
+      window.location.pathname === '/login/callback' ||
+      !getStoredToken()
+    ) return;
+
+    sessionStorage.removeItem(LINE_LOGIN_TAB_KEY);
+    channel.postMessage({ type: 'returned', state: data.state });
+    window.location.replace(getLineLoginReturnTo(data.returnTo));
+  };
+  return () => channel.close();
+}
+
+export async function returnLineLoginToOriginalTab(state, returnTo) {
+  if (!state || typeof BroadcastChannel !== 'function') return false;
+
+  const channel = new BroadcastChannel(LINE_LOGIN_TAB_CHANNEL);
+  try {
+    return await new Promise((resolve) => {
+      const timeout = setTimeout(() => resolve(false), 750);
+      channel.onmessage = ({ data }) => {
+        if (data?.type === 'returned' && data.state === state) {
+          clearTimeout(timeout);
+          resolve(true);
+        }
+      };
+      channel.postMessage({ type: 'return', state, returnTo });
+    });
+  } finally {
+    channel.close();
+  }
+}
+
+export class LineLoginStateError extends Error {
+  constructor() {
+    super('LINE 登入 state 驗證失敗。');
+  }
+}
+
+// 驗證並消耗 state，再回傳後端交換 token 所需資料。
+export async function consumeLineLoginParams() {
   const params = new URLSearchParams(window.location.search);
   const code = params.get('code');
   const state = params.get('state');
   const error = params.get('error');
   const errorDescription = params.get('error_description');
-  const expectedState = sessionStorage.getItem(LINE_STATE_KEY);
 
   if (error) {
     throw new Error(errorDescription || error);
@@ -313,16 +417,41 @@ export function consumeLineLoginParams() {
     return null;
   }
 
-  if (expectedState && expectedState !== state) {
-    throw new Error('LINE 登入 state 驗證失敗。');
-  }
+  if (!state) throw new LineLoginStateError();
 
-  sessionStorage.removeItem(LINE_STATE_KEY);
+  const key = LINE_ATTEMPT_PREFIX + state;
+  const consume = () => {
+    const attempt = readLineLoginAttempt(key);
+    let returnTo;
+    let originalTabState;
+    if (attempt) {
+      localStorage.removeItem(key);
+      returnTo = attempt.returnTo;
+      if (attempt.returnToOriginalTab) {
+        if (sessionStorage.getItem(LINE_LOGIN_TAB_KEY) === state) {
+          sessionStorage.removeItem(LINE_LOGIN_TAB_KEY);
+        } else {
+          originalTabState = state;
+        }
+      }
+    } else {
+      // 支援部署前已由同一分頁發起的登入。
+      if (sessionStorage.getItem(LINE_STATE_KEY) !== state) throw new LineLoginStateError();
+      returnTo = sessionStorage.getItem(LINE_RETURN_TO_KEY);
+      sessionStorage.removeItem(LINE_STATE_KEY);
+      sessionStorage.removeItem(LINE_RETURN_TO_KEY);
+    }
 
-  return {
-    code,
-    redirectUri: LINE_CALLBACK_URL,
+    return {
+      code,
+      redirectUri: LINE_CALLBACK_URL,
+      returnTo: returnTo == null ? null : getLineLoginReturnTo(returnTo),
+      originalTabState,
+    };
   };
+
+  // 讓同源分頁逐一驗證與移除 state，避免同時提交同一筆登入。
+  return navigator.locks ? navigator.locks.request(key, consume) : consume();
 }
 
 // 成功處理完 callback 後，再把網址列上的 OAuth 參數清掉。
@@ -880,11 +1009,12 @@ export function blockPurchaseUser(blockedUserId, token) {
   });
 }
 
-export function lineLogin(payload) {
+export function lineLogin(payload, { signal } = {}) {
   return request('/api/v1/auth/line', {
     method: 'POST',
     body: payload,
     auth: false,
+    signal,
   });
 }
 

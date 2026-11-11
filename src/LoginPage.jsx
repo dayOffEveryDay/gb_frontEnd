@@ -4,18 +4,18 @@ import gbcLogo from './assets/gbcLogo.png';
 import './LoginPage.css';
 import {
   getFrontendBaseUrl,
+  getLineLoginReturnTo,
   LINE_LOGIN_SUCCESS_MESSAGE,
-  openLineLoginPopup,
+  startLineLogin,
 } from './api';
 
-// 獨立登入頁，主要提供 popup 版 LINE OAuth 入口。
 function LoginPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const requestedReturnTo = new URLSearchParams(location.search).get('returnTo');
-  const returnTo = requestedReturnTo?.startsWith('/') && !requestedReturnTo.startsWith('//') ? requestedReturnTo : '/';
+  const returnTo = getLineLoginReturnTo(requestedReturnTo);
 
   useEffect(() => {
     // 接收 callback popup 回傳的登入成功訊息，成功後回首頁。
@@ -36,13 +36,12 @@ function LoginPage() {
     return () => window.removeEventListener('message', handleLineLoginMessage);
   }, [navigate, returnTo]);
 
-  // 開啟 LINE popup，授權流程與主頁登入 modal 共用同一套機制。
   const handleLineLogin = () => {
     setError('');
     setLoading(true);
 
     try {
-      openLineLoginPopup();
+      startLineLogin(returnTo);
     } catch (requestError) {
       setError(requestError.message);
       setLoading(false);
@@ -53,14 +52,13 @@ function LoginPage() {
     <div className="login-page-container">
       <img src={gbcLogo} alt="Good Buy Costco Logo" className="login-logo" />
       <h1>Good Buy Costco 登入</h1>
-      {loading && <p>LINE 登入視窗已開啟，請在彈出視窗完成授權。</p>}
+      {loading && <p>正在前往 LINE 登入，請完成授權。</p>}
       {error && <p className="error-message">{error}</p>}
       <div className="login-buttons">
         <button className="line-login-button" onClick={handleLineLogin} disabled={loading}>
           使用 LINE 登入
         </button>
       </div>
-      <p className="note">授權完成後，popup 會自動把 code 送到後端換 JWT，主頁不會跳到 callback 頁。</p>
     </div>
   );
 }
