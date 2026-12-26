@@ -264,6 +264,23 @@ test('mark-read cannot update another account and pending read history cannot er
   hook.unmount();
 });
 
+test('opening notifications reconciles both tabs with reads made on another device', async () => {
+  const notification = { id: 9, type: 'CAMPAIGN_FULL' };
+  let wasRead = false;
+  const hook = await mountController('src/features/notifications/useNotifications.js', notifyProps(), {
+    fetchUnreadNotifications: async () => wasRead ? [] : [notification],
+    fetchReadNotifications: async () => wasRead ? { content: [notification] } : { content: [] },
+  });
+  await hook.settle();
+  assert.equal(hook.value.notifications.length, 1);
+  wasRead = true;
+  hook.value.setIsNotificationsOpen(true);
+  await hook.settle();
+  assert.equal(hook.value.notifications.length, 0);
+  assert.equal(hook.value.readNotifications[0].id, 9);
+  hook.unmount();
+});
+
 function navigationProps() {
   return {
     token: 'a', user: { id: 1 }, chatRooms: [], chatReturnContextRef: { current: null },
@@ -304,7 +321,10 @@ test('notification actions retain inquiry, order, chat and participation destina
   const events = [];
   const hook = await mountController('src/features/notifications/useNotificationNavigation.js', {
     ...navigationProps(),
-    markNotificationAsRead: async id => events.push(['read', id]),
+    markNotificationAsRead: async id => {
+      events.push(['read', id]);
+      return id !== 6;
+    },
     setInquiryTargetId: id => events.push(['inquiry', id]),
     switchActiveType: type => events.push(['tab', type]),
     handleOpenPurchaseChat: async (source, options) => { events.push(['chat', source.orderId, options.returnContext.type]); return true; },
@@ -317,9 +337,12 @@ test('notification actions retain inquiry, order, chat and participation destina
   await hook.value.handleNotificationAction({ id: 2, type: 'PURCHASE_ORDER_STARTED', referenceId: 20 }, { returnToNotifications: true });
   await hook.value.handleNotificationAction({ id: 3, type: 'PURCHASE_CHAT_MESSAGE', referenceId: 30 }, { returnToNotifications: true });
   await hook.value.handleNotificationAction({ id: 4, type: 'CAMPAIGN_FULL', referenceId: 40 });
+  await hook.value.handleNotificationAction({ id: 5, type: 'CAMPAIGN_FULL', referenceId: 50 }, { isRead: true });
+  await hook.value.handleNotificationAction({ id: 6, type: 'CAMPAIGN_FULL', referenceId: 60 });
   assert.deepEqual(events, [
     ['read', 1], ['inquiry', 10], ['tab', 'INQUIRY'], ['read', 2], ['order', 20, true],
     ['read', 3], ['chat', 30, 'NOTIFICATIONS'], ['read', 4], ['participation', 40],
+    ['participation', 50], ['read', 6],
   ]);
   hook.unmount();
 });

@@ -765,8 +765,8 @@ function HomePage() {
         isSoundEnabled={isNotificationSoundEnabled}
         onToggleSound={handleToggleNotificationSound}
         onClose={() => setIsNotificationsOpen(false)}
-        onNotificationAction={(notification) =>
-          handleNotificationAction(notification, { returnToNotifications: true })
+        onNotificationAction={(notification, isRead) =>
+          handleNotificationAction(notification, { returnToNotifications: true, isRead })
         }
       />
 

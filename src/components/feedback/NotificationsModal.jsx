@@ -129,7 +129,6 @@ function NotificationsModal({
             <p className="muted-copy">{emptyCopy}</p>
           )}
           {!visibleLoading &&
-            !visibleError &&
             visibleNotifications.map((notification) => {
               const action = getNotificationAction(notification, isReadTab);
 
@@ -144,7 +143,7 @@ function NotificationsModal({
                     <button
                       type="button"
                       className="text-button"
-                      onClick={() => onNotificationAction(notification)}
+                      onClick={() => onNotificationAction(notification, isReadTab)}
                       aria-label={action.label}
                       title={action.label}
                     >

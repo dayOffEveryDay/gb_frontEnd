@@ -180,7 +180,7 @@ export default function useNotifications({
         }
       })
       .catch((error) => {
-        if (!cancelled) {
+        if (!cancelled && readRevision === readRevisionRef.current) {
           setReadNotificationsError(error.message);
           setReadNotifications([]);
         }
@@ -194,20 +194,22 @@ export default function useNotifications({
     return () => {
       cancelled = true;
     };
-  }, [token, purchaseChatRoomRef]);
+  }, [token, accountKey]);
 
   useEffect(() => {
     if (!token) return undefined;
     let disposed = false;
     let inFlight = false;
-    const syncUnread = async () => {
+    const syncNotifications = async () => {
       // Give an in-progress answer transaction time to commit before reconciling.
-      if (document.hidden || inFlight || Date.now() - lastNotificationPushAtRef.current < 5000) return;
-      const revision = notificationRevisionRef.current;
+      if (document.hidden || inFlight) return;
       inFlight = true;
-      try {
+      const syncUnread = async () => {
+        if (Date.now() - lastNotificationPushAtRef.current < 5000) return;
+        const revision = notificationRevisionRef.current;
         const data = await fetchUnreadNotifications(token);
         if (!disposed && revision === notificationRevisionRef.current) {
+          notificationRevisionRef.current += 1;
           const activeOrderId = purchaseChatRoomRef.current?.orderId;
           setNotifications(normalizeNotificationList(data).filter((notification) =>
             !(notification.type === 'PURCHASE_CHAT_MESSAGE' && activeOrderId != null &&
@@ -215,24 +217,33 @@ export default function useNotifications({
           ));
           setNotificationsError('');
         }
-      } catch {
-        // Keep the last known notifications during a temporary network failure.
-      } finally {
-        inFlight = false;
-      }
+      };
+      const syncRead = async () => {
+        const revision = readRevisionRef.current;
+        const data = await fetchReadNotifications({ page: 0, size: 20 }, token);
+        if (!disposed && revision === readRevisionRef.current) {
+          readRevisionRef.current += 1;
+          setReadNotifications(normalizeNotificationList(data));
+          setReadNotificationsError('');
+        }
+      };
+      // Keep the last known lists during a temporary network failure.
+      await Promise.allSettled(isNotificationsOpen ? [syncUnread(), syncRead()] : [syncUnread()]);
+      inFlight = false;
     };
-    const interval = window.setInterval(syncUnread, 30000);
-    window.addEventListener('focus', syncUnread);
-    document.addEventListener('visibilitychange', syncUnread);
-    window.addEventListener('notifications-reconnected', syncUnread);
+    if (isNotificationsOpen) void syncNotifications();
+    const interval = window.setInterval(syncNotifications, 30000);
+    window.addEventListener('focus', syncNotifications);
+    document.addEventListener('visibilitychange', syncNotifications);
+    window.addEventListener('notifications-reconnected', syncNotifications);
     return () => {
       disposed = true;
       window.clearInterval(interval);
-      window.removeEventListener('focus', syncUnread);
-      document.removeEventListener('visibilitychange', syncUnread);
-      window.removeEventListener('notifications-reconnected', syncUnread);
+      window.removeEventListener('focus', syncNotifications);
+      document.removeEventListener('visibilitychange', syncNotifications);
+      window.removeEventListener('notifications-reconnected', syncNotifications);
     };
-  }, [token, purchaseChatRoomRef]);
+  }, [token, accountKey, purchaseChatRoomRef, isNotificationsOpen]);
 
   useEffect(() => {
     if (!token) {
@@ -353,24 +364,26 @@ export default function useNotifications({
 
   const markNotificationAsRead = async (notificationId, sourceNotification = null) => {
     if (!token) {
-      return;
+      return false;
     }
 
     if (notificationId == null) {
       setNotificationsError('通知 ID 缺失，無法標記已讀');
-      return;
+      return false;
     }
 
     const isCurrent = beginSessionTask();
     try {
       await markNotificationRead(notificationId, token);
-      if (!isCurrent()) return;
+      if (!isCurrent()) return false;
       notificationRevisionRef.current += 1;
       readRevisionRef.current += 1;
+      setNotificationsError('');
       const notificationToMove =
         sourceNotification ?? notifications.find((notification) => notification.id === notificationId) ?? null;
       setNotifications((current) => current.filter((notification) => notification.id !== notificationId));
       if (notificationToMove) {
+        setReadNotificationsError('');
         setReadNotifications((current) => {
           if (current.some((notification) => notification.id === notificationToMove.id)) {
             return current;
@@ -379,8 +392,10 @@ export default function useNotifications({
           return [notificationToMove, ...current].slice(0, 20);
         });
       }
+      return true;
     } catch (error) {
       if (isCurrent()) setNotificationsError(error.message);
+      return false;
     }
   };
 

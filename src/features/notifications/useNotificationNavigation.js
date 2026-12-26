@@ -22,7 +22,7 @@ export default function useNotificationNavigation({
   dismissLiveNotification
 }) {
   const beginSessionTask = useSessionTask(token);
-  const handleNotificationAction = async (notification, { returnToNotifications = false } = {}) => {
+  const handleNotificationAction = async (notification, { returnToNotifications = false, isRead = false } = {}) => {
     const isCurrent = beginSessionTask();
     if (!token || !notification) {
       return;
@@ -34,14 +34,14 @@ export default function useNotificationNavigation({
     const isPurchaseNotification = isPurchaseOrderNotification(notification);
     const isInquiry = isInquiryNotification(notification);
 
-    if (!isCampaignOrderNotification && !isReviewNotification && !isPurchaseChat && !isPurchaseNotification && !isInquiry) {
-      await markNotificationAsRead(notification.id, notification);
-      if (!isCurrent()) return false;
-      return;
+    if (!isRead) {
+      const marked = await markNotificationAsRead(notification.id, notification);
+      if (!isCurrent() || marked === false) return false;
     }
 
-    await markNotificationAsRead(notification.id, notification);
-    if (!isCurrent()) return false;
+    if (!isCampaignOrderNotification && !isReviewNotification && !isPurchaseChat && !isPurchaseNotification && !isInquiry) {
+      return;
+    }
 
     if (isInquiry) {
       setIsNotificationsOpen(false);
